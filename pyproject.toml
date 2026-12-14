@@ -1,9 +1,0 @@
-[project]
-name = "devices-api"
-version = "0.1.0"
-description = "Учёт терминалов и маршрутизаторов"
-requires-python = ">=3.12"
-dependencies = [
-    "fastapi[standard]",
-    "sqlalchemy>=2.1.4",
-]
