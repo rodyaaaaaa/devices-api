@@ -24,6 +24,7 @@ from app.contexts.inventory.domain.schemas import (
 )
 from app.contexts.inventory.infrastructure.repositories import DeviceRepository
 
+
 class DeviceService:
     def __init__(self, repository: DeviceRepository):
         self.repository = repository
