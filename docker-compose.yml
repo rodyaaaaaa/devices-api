@@ -5,6 +5,8 @@ services:
       POSTGRES_DB: inventory
       POSTGRES_USER: inventory
       POSTGRES_PASSWORD: inventory
+    ports:
+      - "127.0.0.1:15432:5432"
     healthcheck:
       test:
         [

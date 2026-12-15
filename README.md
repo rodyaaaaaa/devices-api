@@ -54,6 +54,8 @@ docker compose up --build -d
 
 После запуска API доступно на `http://localhost:8000`, интерактивная документация — на `http://localhost:8000/docs`. При старте контейнера применяются миграции Alembic.
 
+Контейнерная база также доступна с этого компьютера по адресу `127.0.0.1:15432` (БД `inventory`, пользователь и пароль `inventory`). В ней находятся те же записи, которые использует API. Например, подключиться из PowerShell можно командой `docker compose exec db psql -U inventory -d inventory`; из локального клиента PostgreSQL используйте host `127.0.0.1` и port `15432`.
+
 Для входа откройте `http://localhost:8000/auth/google/login` в браузере. После Google callback вернет JSON с `access_token`. Передавайте его в заголовке `Authorization: Bearer <access_token>`; в Swagger UI можно нажать **Authorize** и вставить токен. `GET /health` и endpoints `/auth/google/*` остаются публичными; endpoints устройств, поставок, выдачи и баланса требуют входа. Все вошедшие пользователи имеют одинаковые права.
 
 ## Локальный запуск
