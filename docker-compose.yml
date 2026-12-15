@@ -18,7 +18,11 @@ services:
       - inventory_data:/var/lib/postgresql/data
 
   api:
-    build: .
+    image: terminal-router-inventory-api:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    pull_policy: build
     environment:
       DATABASE_URL: postgresql+asyncpg://inventory:inventory@db:5432/inventory
       SECRET_KEY: ${SECRET_KEY:-}
