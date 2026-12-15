@@ -1,3 +1,3 @@
-from app.contexts.auth.presentation.router import auth_router, get_current_user
+from app.modules.auth.controllers import auth_router, get_current_user
 
 __all__ = ["auth_router", "get_current_user"]

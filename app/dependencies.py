@@ -1,4 +1,4 @@
-from app.contexts.shared.application.dependencies import (
+from app.core.dependencies import (
     get_device_service,
     get_google_auth_service,
     get_installation_service,

@@ -1,8 +1,8 @@
-from app.contexts.auth.infrastructure.repositories import (
+from app.modules.auth.repositories import (
     GoogleUserRepository,
     OAuthAccountConflict,
 )
-from app.contexts.inventory.infrastructure.repositories import (
+from app.modules.inventory.repositories import (
     DeviceConflict,
     DeviceRepository,
     InventoryConflict,

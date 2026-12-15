@@ -3,11 +3,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.contexts.auth.presentation.router import auth_router
-from app.contexts.installations.presentation.router import installation_router
-from app.contexts.inventory.presentation.router import inventory_router
-from app.contexts.inventory.presentation.router import router as devices_router
-from app.contexts.shared.infrastructure.database import engine
+from app.core.database import engine
+from app.modules.auth.controllers import auth_router
+from app.modules.installations.controllers import installation_router
+from app.modules.inventory.controllers import inventory_router
+from app.modules.inventory.controllers import router as devices_router
 
 
 @asynccontextmanager

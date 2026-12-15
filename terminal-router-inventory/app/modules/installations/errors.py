@@ -1,0 +1,2 @@
+class InstallationRuleViolation(ValueError):
+    pass

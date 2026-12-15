@@ -1,6 +1,6 @@
-from app.contexts.auth.domain.models import User
-from app.contexts.installations.domain.models import Installation
-from app.contexts.inventory.domain.models import (
+from app.modules.auth.models import User
+from app.modules.installations.models import Installation
+from app.modules.inventory.models import (
     Base,
     Device,
     DeviceStatusHistory,

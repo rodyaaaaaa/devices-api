@@ -1,6 +1,6 @@
-from app.contexts.auth.domain.schemas import AuthTokenResponse, AuthUserRead
-from app.contexts.installations.domain.schemas import InstallationCreate, InstallationRead
-from app.contexts.inventory.domain.schemas import (
+from app.modules.auth.views import AuthTokenResponse, AuthUserRead
+from app.modules.installations.views import InstallationCreate, InstallationRead
+from app.modules.inventory.views import (
     DeviceCreate,
     DeviceIssueCreate,
     DeviceRead,

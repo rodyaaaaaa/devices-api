@@ -1,4 +1,4 @@
-from app.contexts.auth.infrastructure.google_oauth import (
+from app.modules.auth.google_oauth import (
     GoogleOAuthProvider,
     GoogleProfile,
     OAuthConfigurationError,

@@ -1,5 +1,15 @@
+from datetime import datetime, timezone
+from decimal import Decimal
+
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from app.models import Base
+from app.modules.inventory.models import Device, StockIssue, Supply, SupplyItem
+from app.modules.inventory.repositories import DeviceRepository
 
 
 @pytest.mark.asyncio
@@ -23,13 +33,34 @@ async def test_device_crud_and_filters(client: AsyncClient) -> None:
     assert filtered.status_code == 200
     assert [device["id"] for device in filtered.json()] == [device_id]
     assert (await client.get(f"/devices/{device_id}")).status_code == 200
+    for workflow_status in ("issued", "installed", "retired"):
+        response = await client.patch(
+            f"/devices/{device_id}", json={"status": workflow_status}
+        )
+        assert response.status_code == 422
 
     updated = await client.patch(f"/devices/{device_id}", json={"status": "repair"})
     assert updated.status_code == 200
     assert updated.json()["status"] == "repair"
 
-    assert (await client.delete(f"/devices/{device_id}")).status_code == 204
-    assert (await client.get(f"/devices/{device_id}")).status_code == 404
+    retired = await client.post(f"/devices/{device_id}/retire")
+    assert retired.status_code == 200
+    assert retired.json()["status"] == "retired"
+    deleted = await client.delete(f"/devices/{device_id}")
+    assert deleted.status_code == 409
+    assert (await client.get(f"/devices/{device_id}")).status_code == 200
+    restored = await client.patch(f"/devices/{device_id}", json={"status": "active"})
+    assert restored.status_code == 409
+    duplicate = await client.post(
+        "/devices/",
+        json={
+            "inventory_number": "INV-001",
+            "device_type": "router",
+            "manufacturer": "Example",
+            "model": "XR-100",
+        },
+    )
+    assert duplicate.status_code == 409
 
 
 @pytest.mark.asyncio
@@ -166,6 +197,11 @@ async def test_device_price_and_issue_return(client: AsyncClient) -> None:
     assert issued.status_code == 201
     assert issued.json()["supply_item_id"] == item_id
     assert (await client.get("/stock/balance")).json()["total_quantity"] == 0
+    issued_installed_device = await client.post(
+        f"/devices/{device_id}/issue",
+        json={"issued_to": "Another receiver"},
+    )
+    assert issued_installed_device.status_code == 409
     assert (await client.get("/stock/supplies/balance")).json()["total_quantity"] == 0
     assert (await client.delete(f"/devices/{device_id}")).status_code == 409
     device = (await client.get(f"/devices/{device_id}")).json()
@@ -250,6 +286,70 @@ async def test_supply_receipt_registers_device_and_installation_changes_status(
 
 
 @pytest.mark.asyncio
+async def test_terminal_installation_can_reference_an_installed_router(
+    client: AsyncClient,
+) -> None:
+    router = await client.post(
+        "/devices/",
+        json={
+            "inventory_number": "INV-ROUTER-LINK",
+            "device_type": "router",
+            "manufacturer": "Example",
+            "model": "R-1",
+        },
+    )
+    terminal = await client.post(
+        "/devices/",
+        json={
+            "inventory_number": "INV-TERMINAL-LINK",
+            "device_type": "terminal",
+            "manufacturer": "Example",
+            "model": "T-1",
+        },
+    )
+    router_id = router.json()["id"]
+    terminal_id = terminal.json()["id"]
+
+    router_not_installed = await client.post(
+        f"/devices/{terminal_id}/installations",
+        json={"customer_name": "Customer", "router_id": router_id},
+    )
+    assert router_not_installed.status_code == 409
+
+    installed_router = await client.post(
+        f"/devices/{router_id}/installations",
+        json={"customer_name": "Customer", "address": "Office 1"},
+    )
+    assert installed_router.status_code == 201
+
+    linked_terminal = await client.post(
+        f"/devices/{terminal_id}/installations",
+        json={
+            "customer_name": "Customer",
+            "address": "Office 1",
+            "router_id": router_id,
+        },
+    )
+    assert linked_terminal.status_code == 201
+    assert linked_terminal.json()["router_id"] == router_id
+
+    another_terminal = await client.post(
+        "/devices/",
+        json={
+            "inventory_number": "INV-TERMINAL-LINK-2",
+            "device_type": "terminal",
+            "manufacturer": "Example",
+            "model": "T-1",
+        },
+    )
+    wrong_device_type = await client.post(
+        f"/devices/{another_terminal.json()['id']}/installations",
+        json={"customer_name": "Customer", "router_id": terminal_id},
+    )
+    assert wrong_device_type.status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_device_issue_status_is_restored_on_return(client: AsyncClient) -> None:
     created = await client.post(
         "/devices/",
@@ -268,6 +368,7 @@ async def test_device_issue_status_is_restored_on_return(client: AsyncClient) ->
     )
     assert issued.status_code == 201
     assert (await client.get(f"/devices/{device_id}")).json()["status"] == "issued"
+    assert (await client.post(f"/devices/{device_id}/retire")).status_code == 409
     installation = await client.post(
         f"/devices/{device_id}/installations",
         json={"customer_name": "Example customer"},
@@ -284,6 +385,98 @@ async def test_device_issue_status_is_restored_on_return(client: AsyncClient) ->
         "issued",
         "storage",
     ]
+
+
+@pytest.mark.asyncio
+async def test_supply_stock_balance_uses_one_select_for_all_items() -> None:
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        session_factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with session_factory() as db:
+            supplied_at = datetime(2026, 12, 14, tzinfo=timezone.utc)
+            supply = Supply(supplier="Example supplier", supplied_at=supplied_at)
+            db.add(supply)
+            await db.flush()
+
+            registered_item = SupplyItem(
+                supply_id=supply.id,
+                device_type="terminal",
+                manufacturer="Example",
+                model="T-1",
+                quantity=5,
+                unit_price=Decimal("10.00"),
+            )
+            untouched_item = SupplyItem(
+                supply_id=supply.id,
+                device_type="router",
+                manufacturer="Example",
+                model="R-1",
+                quantity=4,
+                unit_price=Decimal("20.00"),
+            )
+            db.add_all([registered_item, untouched_item])
+            await db.flush()
+
+            device = Device(
+                inventory_number="INV-QUERY-1",
+                device_type="terminal",
+                manufacturer="Example",
+                model="T-1",
+                status="issued",
+                supply_item_id=registered_item.id,
+                issued_to="Customer",
+            )
+            db.add(device)
+            await db.flush()
+            db.add_all(
+                [
+                    StockIssue(
+                        supply_item_id=registered_item.id,
+                        quantity=2,
+                        issued_to="Bulk recipient",
+                        issued_at=supplied_at,
+                    ),
+                    StockIssue(
+                        supply_item_id=registered_item.id,
+                        device_id=device.id,
+                        quantity=1,
+                        issued_to="Customer",
+                        issued_at=supplied_at,
+                    ),
+                ]
+            )
+            await db.commit()
+
+            select_statements: list[str] = []
+
+            def record_select(
+                connection: object,
+                cursor: object,
+                statement: str,
+                parameters: object,
+                context: object,
+                executemany: bool,
+            ) -> None:
+                if statement.lstrip().upper().startswith("SELECT"):
+                    select_statements.append(statement)
+
+            event.listen(engine.sync_engine, "before_cursor_execute", record_select)
+            try:
+                balances = await DeviceRepository(db).supply_stock_balance()
+            finally:
+                event.remove(engine.sync_engine, "before_cursor_execute", record_select)
+
+            assert len(select_statements) == 1
+            assert [item["quantity_available"] for item in balances] == [2, 4]
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
