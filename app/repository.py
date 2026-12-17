@@ -1,7 +1,3 @@
-from app.modules.auth.repositories import (
-    GoogleUserRepository,
-    OAuthAccountConflict,
-)
 from app.modules.inventory.repositories import (
     DeviceConflict,
     DeviceRepository,
@@ -11,7 +7,5 @@ from app.modules.inventory.repositories import (
 __all__ = [
     "DeviceConflict",
     "DeviceRepository",
-    "GoogleUserRepository",
     "InventoryConflict",
-    "OAuthAccountConflict",
 ]

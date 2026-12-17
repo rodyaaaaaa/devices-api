@@ -1,30 +1,33 @@
+import asyncio
+import hashlib
 import hmac
+import logging
 import secrets
+import smtplib
+import ssl
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from typing import Annotated, Any
-from urllib.parse import urlparse
 
 import jwt
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db_session
-from app.core.dependencies import get_google_auth_service
-from app.modules.auth.google_oauth import (
-    OAuthConfigurationError,
-    OAuthIdentityError,
-    OAuthProviderError,
+from app.modules.auth.models import EmailOtp, User
+from app.modules.auth.views import (
+    AuthTokenResponse,
+    AuthUserRead,
+    EmailOtpRequest,
+    EmailOtpVerify,
 )
-from app.modules.auth.models import User
-from app.modules.auth.repositories import OAuthAccountConflict
-from app.modules.auth.services import GoogleAuthService
-from app.modules.auth.views import AuthTokenResponse, AuthUserRead
 
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
 bearer_scheme = HTTPBearer(auto_error=False)
+logger = logging.getLogger(__name__)
 
 
 def create_access_token(user_id: int) -> str:
@@ -73,97 +76,107 @@ def _unauthorized() -> HTTPException:
     )
 
 
-@auth_router.get("/google/login")
-def google_login(
-    request: Request,
-    oauth_service: Annotated[GoogleAuthService, Depends(get_google_auth_service)],
-) -> RedirectResponse:
-    request_host = request.url.hostname
-    callback_host = urlparse(oauth_service.redirect_uri).hostname
-    local_hosts = {"localhost", "127.0.0.1"}
-    if (
-        request_host in local_hosts
-        and callback_host in local_hosts
-        and request_host != callback_host
-    ):
-        netloc = callback_host
-        if request.url.port is not None:
-            netloc = f"{netloc}:{request.url.port}"
-        return RedirectResponse(str(request.url.replace(netloc=netloc)))
+def send_email(email: str, code: str) -> None:
+    if not settings.smtp_host or not settings.smtp_from:
+        return
+    message = EmailMessage()
+    message["Subject"] = "Your login code"
+    message["From"] = settings.smtp_from
+    message["To"] = email
+    message.set_content(f"Your login code is {code}. It expires in 10 minutes.")
 
-    state = secrets.token_urlsafe(32)
-    try:
-        authorization_url = oauth_service.get_authorization_url(state)
-    except OAuthConfigurationError as error:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(error),
-        ) from error
+    if settings.smtp_use_ssl:
+        with smtplib.SMTP_SSL(
+            settings.smtp_host,
+            settings.smtp_port,
+            timeout=settings.smtp_timeout_seconds,
+            context=ssl.create_default_context(),
+        ) as smtp:
+            if settings.smtp_username:
+                smtp.login(settings.smtp_username, settings.smtp_password)
+            smtp.send_message(message)
+        return
 
-    response = RedirectResponse(authorization_url)
-    response.set_cookie(
-        "google_oauth_state",
-        state,
-        max_age=600,
-        path="/auth/google/callback",
-        secure=oauth_service.redirect_uri.startswith("https://"),
-        httponly=True,
-        samesite="lax",
+    with smtplib.SMTP(
+        settings.smtp_host,
+        settings.smtp_port,
+        timeout=settings.smtp_timeout_seconds,
+    ) as smtp:
+        smtp.ehlo()
+        if settings.smtp_starttls:
+            smtp.starttls(context=ssl.create_default_context())
+            smtp.ehlo()
+        if settings.smtp_username:
+            smtp.login(settings.smtp_username, settings.smtp_password)
+        smtp.send_message(message)
+
+
+@auth_router.post("/request")
+async def request_email_otp(
+    payload: EmailOtpRequest,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, str]:
+    email = payload.email.strip().lower()
+    now = datetime.now(timezone.utc)
+    latest = await db.scalar(
+        select(EmailOtp)
+        .where(EmailOtp.email == email)
+        .order_by(EmailOtp.created_at.desc())
+        .limit(1)
     )
-    return response
-
-
-@auth_router.get("/google/callback", response_model=AuthTokenResponse)
-async def google_callback(
-    response: Response,
-    oauth_service: Annotated[GoogleAuthService, Depends(get_google_auth_service)],
-    code: Annotated[str | None, Query()] = None,
-    state: Annotated[str | None, Query()] = None,
-    error: Annotated[str | None, Query()] = None,
-    state_cookie: Annotated[
-        str | None,
-        Cookie(alias="google_oauth_state"),
-    ] = None,
-) -> AuthTokenResponse:
-    cookie_path = "/auth/google/callback"
     if (
-        error
-        or not state
-        or not state_cookie
-        or not hmac.compare_digest(state, state_cookie)
+        latest is None
+        or latest.created_at.replace(tzinfo=timezone.utc)
+        <= now - timedelta(minutes=1)
     ):
-        response.delete_cookie("google_oauth_state", path=cookie_path)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid OAuth state",
+        code = str(secrets.randbelow(900000) + 100000)
+        otp = EmailOtp(
+            email=email,
+            code_hash=hashlib.sha256(code.encode()).hexdigest(),
+            expires_at=now + timedelta(minutes=10),
+            attempts=0,
         )
-    response.delete_cookie("google_oauth_state", path=cookie_path)
-    if not code:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="OAuth authorization code is missing",
-        )
+        db.add(otp)
+        await db.commit()
+        try:
+            await asyncio.to_thread(send_email, email, code)
+        except (smtplib.SMTPException, OSError, ssl.SSLError):
+            logger.exception("Email OTP delivery failed")
+        else:
+            logger.info("Email OTP delivered")
+    return {"message": "If an account exists for this email, a verification code has been sent"}
 
-    try:
-        user = await oauth_service.login_with_code(code)
-    except OAuthConfigurationError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    except OAuthIdentityError:
-        raise HTTPException(
-            status_code=401,
-            detail="Google did not return a verified email identity",
-        ) from None
-    except OAuthProviderError as error:
-        raise HTTPException(
-            status_code=502,
-            detail="Google OAuth request failed",
-        ) from error
-    except OAuthAccountConflict:
-        raise HTTPException(
-            status_code=409,
-            detail="Google account is already linked to another user",
-        ) from None
 
+@auth_router.post("/verify", response_model=AuthTokenResponse)
+async def verify_email_otp(
+    payload: EmailOtpVerify,
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AuthTokenResponse:
+    email = payload.email.strip().lower()
+    now = datetime.now(timezone.utc)
+    otp = await db.scalar(
+        select(EmailOtp)
+        .where(EmailOtp.email == email, EmailOtp.expires_at > now)
+        .order_by(EmailOtp.created_at.desc())
+        .limit(1)
+    )
+    if otp is None or otp.attempts >= 5:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid code")
+
+    supplied_hash = hashlib.sha256(payload.code.encode()).digest()
+    stored_hash = bytes.fromhex(otp.code_hash)
+    if not hmac.compare_digest(supplied_hash, stored_hash):
+        otp.attempts += 1
+        await db.commit()
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid code")
+
+    await db.delete(otp)
+    user = await db.scalar(select(User).where(User.email == email))
+    if user is None:
+        user = User(email=email, name=None)
+        db.add(user)
+    await db.commit()
+    await db.refresh(user)
     return AuthTokenResponse(
         user_id=user.id,
         email=user.email,

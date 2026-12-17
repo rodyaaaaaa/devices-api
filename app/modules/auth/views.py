@@ -18,3 +18,12 @@ class AuthUserRead(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class EmailOtpRequest(BaseModel):
+    email: str
+
+
+class EmailOtpVerify(BaseModel):
+    email: str
+    code: str
