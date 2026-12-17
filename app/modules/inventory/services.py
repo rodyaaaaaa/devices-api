@@ -1,9 +1,17 @@
-from app.modules.inventory.enums import DeviceStatus, DeviceType
+from decimal import Decimal
+
+from app.modules.inventory.enums import (
+    DeviceSortBy,
+    DeviceStatus,
+    DeviceType,
+    SortOrder,
+)
 from app.modules.inventory.lifecycle import (
     DeviceLifecycleError,
     validate_transition,
 )
 from app.modules.inventory.models import (
+    BalanceTransaction,
     Device,
     DeviceStatusHistory,
     StockIssue,
@@ -12,6 +20,8 @@ from app.modules.inventory.models import (
 )
 from app.modules.inventory.repositories import DeviceRepository
 from app.modules.inventory.views import (
+    BalanceDepositCreate,
+    BalanceRead,
     DeviceCreate,
     DeviceIssueCreate,
     DeviceReturn,
@@ -36,8 +46,10 @@ class DeviceService:
         self,
         device_type: DeviceType | None = None,
         status: DeviceStatus | None = None,
+        sort_by: DeviceSortBy | None = None,
+        order: SortOrder = SortOrder.ASC,
     ) -> list[Device]:
-        return await self.repository.list(device_type, status)
+        return await self.repository.list(device_type, status, sort_by, order)
 
     async def get_device(self, device_id: int) -> Device | None:
         return await self.repository.get(device_id)
@@ -170,7 +182,7 @@ class InventoryService:
         self, device_id: int, payload: DeviceIssueCreate
     ) -> StockIssue | None:
         values = payload.model_dump(mode="python")
-        values.update(device_id=device_id, quantity=1, returned_at=None)
+        values.update(device_id=device_id, returned_at=None)
         return await self.repository.create_issue(values)
 
     async def return_device(
@@ -205,7 +217,7 @@ class InventoryService:
             device_type: {
                 "device_type": device_type,
                 "quantity": 0,
-                "total_value": 0,
+                "total_value": Decimal("0.00"),
                 "unpriced_count": 0,
             }
             for device_type in DeviceType
@@ -221,7 +233,10 @@ class InventoryService:
         ]
         return StockBalanceRead(
             total_quantity=sum(item["quantity"] for item in by_device_type),
-            total_value=sum((item["total_value"] for item in by_device_type), start=0),
+            total_value=sum(
+                (item["total_value"] for item in by_device_type),
+                start=Decimal("0.00"),
+            ),
             unpriced_count=sum(item["unpriced_count"] for item in by_device_type),
             by_device_type=by_device_type,
         )
@@ -231,5 +246,35 @@ class InventoryService:
         return SupplyStockBalanceRead(
             items=items,
             total_quantity=sum(item["quantity_available"] for item in items),
-            total_value=sum((item["stock_value"] for item in items), start=0),
+            total_value=sum(
+                (item["stock_value"] for item in items),
+                start=Decimal("0.00"),
+            ),
         )
+
+    async def balance(self) -> BalanceRead:
+        balance = await self.repository.get_account_balance()
+        device_balance = await self.stock_balance()
+        supply_balance = await self.supply_stock_balance()
+        return BalanceRead(
+            amount=balance.amount,
+            inventory_value=device_balance.total_value + supply_balance.total_value,
+            unpriced_count=device_balance.unpriced_count,
+        )
+
+    async def list_balance_transactions(self) -> list[BalanceTransaction]:
+        return await self.repository.list_balance_transactions()
+
+    async def deposit_balance(
+        self,
+        payload: BalanceDepositCreate,
+        created_by: int,
+    ) -> BalanceTransaction:
+        return await self.repository.deposit_balance(payload.amount, created_by)
+
+    async def pay_supply(
+        self,
+        supply_id: int,
+        created_by: int,
+    ) -> Supply | None:
+        return await self.repository.pay_supply(supply_id, created_by)

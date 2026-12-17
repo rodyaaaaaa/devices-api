@@ -7,6 +7,8 @@ from app.core.dependencies import (
     get_inventory_service,
 )
 from app.modules.auth.controllers import get_current_user
+from app.modules.auth.models import User
+from app.modules.inventory.enums import DeviceSortBy, SortOrder
 from app.modules.inventory.lifecycle import DeviceLifecycleError
 from app.modules.inventory.repositories import (
     DeviceConflict,
@@ -14,6 +16,9 @@ from app.modules.inventory.repositories import (
 )
 from app.modules.inventory.services import DeviceService, InventoryService
 from app.modules.inventory.views import (
+    BalanceDepositCreate,
+    BalanceRead,
+    BalanceTransactionRead,
     DeviceCreate,
     DeviceIssueCreate,
     DeviceRead,
@@ -52,8 +57,10 @@ async def list_devices(
     service: Annotated[DeviceService, Depends(get_device_service)],
     device_type: DeviceType | None = Query(default=None),
     device_status: DeviceStatus | None = Query(default=None, alias="status"),
+    sort_by: DeviceSortBy | None = Query(default=None),
+    order: SortOrder = Query(default=SortOrder.ASC),
 ) -> list[DeviceRead]:
-    return await service.list_devices(device_type, device_status)
+    return await service.list_devices(device_type, device_status, sort_by, order)
 
 
 @router.post("/", response_model=DeviceRead, status_code=status.HTTP_201_CREATED)
@@ -208,6 +215,21 @@ async def get_supply(
     return supply
 
 
+@inventory_router.post("/supplies/{supply_id}/pay", response_model=SupplyRead)
+async def pay_supply(
+    supply_id: int,
+    service: Annotated[InventoryService, Depends(get_inventory_service)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> SupplyRead:
+    try:
+        supply = await service.pay_supply(supply_id, user.id)
+    except InventoryConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    if supply is None:
+        raise HTTPException(status_code=404, detail="Supply not found")
+    return supply
+
+
 @inventory_router.patch("/supplies/{supply_id}", response_model=SupplyRead)
 async def update_supply(
     supply_id: int,
@@ -244,7 +266,10 @@ async def create_supply_item(
     payload: SupplyItemCreate,
     service: Annotated[InventoryService, Depends(get_inventory_service)],
 ) -> SupplyItemRead:
-    item = await service.create_supply_item(supply_id, payload)
+    try:
+        item = await service.create_supply_item(supply_id, payload)
+    except InventoryConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
     if item is None:
         raise HTTPException(status_code=404, detail="Supply not found")
     return item
@@ -323,6 +348,36 @@ async def stock_balance(
     service: Annotated[InventoryService, Depends(get_inventory_service)],
 ) -> StockBalanceRead:
     return await service.stock_balance()
+
+
+@inventory_router.get("/finance/balance", response_model=BalanceRead)
+async def finance_balance(
+    service: Annotated[InventoryService, Depends(get_inventory_service)],
+) -> BalanceRead:
+    return await service.balance()
+
+
+@inventory_router.get(
+    "/finance/transactions",
+    response_model=list[BalanceTransactionRead],
+)
+async def finance_transactions(
+    service: Annotated[InventoryService, Depends(get_inventory_service)],
+) -> list[BalanceTransactionRead]:
+    return await service.list_balance_transactions()
+
+
+@inventory_router.post(
+    "/finance/deposits",
+    response_model=BalanceTransactionRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def deposit_balance(
+    payload: BalanceDepositCreate,
+    service: Annotated[InventoryService, Depends(get_inventory_service)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> BalanceTransactionRead:
+    return await service.deposit_balance(payload, user.id)
 
 
 @inventory_router.get("/stock/supplies/balance", response_model=SupplyStockBalanceRead)

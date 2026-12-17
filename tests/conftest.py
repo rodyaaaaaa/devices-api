@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from decimal import Decimal
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -9,6 +10,8 @@ from app.auth import get_current_user
 from app.database import get_db_session
 from app.main import app
 from app.models import Base
+from app.modules.auth.models import User
+from app.modules.inventory.models import AccountBalance
 
 
 @pytest.fixture
@@ -21,13 +24,21 @@ async def client() -> AsyncIterator[AsyncClient]:
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+    async with session_factory() as session:
+        session.add_all(
+            [
+                User(id=1, email="test@example.com"),
+                AccountBalance(id=1, amount=Decimal("0.00")),
+            ]
+        )
+        await session.commit()
 
     async def override_session():
         async with session_factory() as session:
             yield session
 
-    async def authenticated_test_user() -> None:
-        return None
+    async def authenticated_test_user() -> User:
+        return User(id=1, email="test@example.com")
 
     app.dependency_overrides[get_db_session] = override_session
     app.dependency_overrides[get_current_user] = authenticated_test_user

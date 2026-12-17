@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -7,7 +7,7 @@ class InstallationCreate(BaseModel):
     router_id: int | None = Field(default=None, gt=0)
     customer_name: str = Field(min_length=1, max_length=200)
     address: str | None = Field(default=None, max_length=500)
-    installed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    installed_at: datetime
     installed_by: str | None = Field(default=None, max_length=200)
     notes: str | None = None
 

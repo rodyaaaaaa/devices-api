@@ -21,6 +21,7 @@ async def test_device_crud_and_filters(client: AsyncClient) -> None:
             "device_type": "router",
             "manufacturer": "Example",
             "model": "XR-100",
+            "status": "active",
             "serial_number": "SN-001",
             "ip_address": "192.168.1.1",
         },
@@ -58,6 +59,7 @@ async def test_device_crud_and_filters(client: AsyncClient) -> None:
             "device_type": "router",
             "manufacturer": "Example",
             "model": "XR-100",
+            "status": "active",
         },
     )
     assert duplicate.status_code == 409
@@ -70,6 +72,7 @@ async def test_duplicate_inventory_number_returns_conflict(client: AsyncClient) 
         "device_type": "terminal",
         "manufacturer": "Example",
         "model": "T-1",
+        "status": "active",
     }
     assert (await client.post("/devices/", json=payload)).status_code == 201
     duplicate = await client.post(
@@ -156,6 +159,7 @@ async def test_device_price_and_issue_return(client: AsyncClient) -> None:
             "device_type": "terminal",
             "manufacturer": "Example",
             "model": "T-1",
+            "status": "active",
             "price": "250.75",
         },
     )
@@ -191,6 +195,7 @@ async def test_device_price_and_issue_return(client: AsyncClient) -> None:
         json={
             "issued_to": "Анна Смирнова",
             "issued_at": "2026-12-14T11:00:00Z",
+            "quantity": 1,
             "supply_item_id": item_id,
         },
     )
@@ -199,7 +204,11 @@ async def test_device_price_and_issue_return(client: AsyncClient) -> None:
     assert (await client.get("/stock/balance")).json()["total_quantity"] == 0
     issued_installed_device = await client.post(
         f"/devices/{device_id}/issue",
-        json={"issued_to": "Another receiver"},
+        json={
+            "issued_to": "Another receiver",
+            "issued_at": "2026-12-14T11:30:00Z",
+            "quantity": 1,
+        },
     )
     assert issued_installed_device.status_code == 409
     assert (await client.get("/stock/supplies/balance")).json()["total_quantity"] == 0
@@ -208,7 +217,10 @@ async def test_device_price_and_issue_return(client: AsyncClient) -> None:
     assert device["issued_to"] == "Анна Смирнова"
     assert device["is_in_stock"] is False
 
-    returned = await client.post(f"/devices/{device_id}/return", json={})
+    returned = await client.post(
+        f"/devices/{device_id}/return",
+        json={"returned_at": "2026-12-14T12:00:00Z"},
+    )
     assert returned.status_code == 200
     assert (await client.get("/stock/balance")).json()["total_quantity"] == 1
     assert (await client.get("/stock/balance")).json()["total_value"] == "250.75"
@@ -250,6 +262,7 @@ async def test_supply_receipt_registers_device_and_installation_changes_status(
                 "device_type": "router",
                 "manufacturer": "Example",
                 "model": "XR-100",
+                "status": "active",
                 "serial_number": "SN-RECEIVED-1",
             },
         },
@@ -280,7 +293,10 @@ async def test_supply_receipt_registers_device_and_installation_changes_status(
 
     duplicate_installation = await client.post(
         f"/devices/{device_id}/installations",
-        json={"customer_name": "Another customer"},
+        json={
+            "customer_name": "Another customer",
+            "installed_at": "2026-12-14T13:00:00Z",
+        },
     )
     assert duplicate_installation.status_code == 409
 
@@ -296,6 +312,7 @@ async def test_terminal_installation_can_reference_an_installed_router(
             "device_type": "router",
             "manufacturer": "Example",
             "model": "R-1",
+            "status": "active",
         },
     )
     terminal = await client.post(
@@ -305,6 +322,7 @@ async def test_terminal_installation_can_reference_an_installed_router(
             "device_type": "terminal",
             "manufacturer": "Example",
             "model": "T-1",
+            "status": "active",
         },
     )
     router_id = router.json()["id"]
@@ -312,13 +330,21 @@ async def test_terminal_installation_can_reference_an_installed_router(
 
     router_not_installed = await client.post(
         f"/devices/{terminal_id}/installations",
-        json={"customer_name": "Customer", "router_id": router_id},
+        json={
+            "customer_name": "Customer",
+            "router_id": router_id,
+            "installed_at": "2026-12-14T12:00:00Z",
+        },
     )
     assert router_not_installed.status_code == 409
 
     installed_router = await client.post(
         f"/devices/{router_id}/installations",
-        json={"customer_name": "Customer", "address": "Office 1"},
+        json={
+            "customer_name": "Customer",
+            "address": "Office 1",
+            "installed_at": "2026-12-14T12:00:00Z",
+        },
     )
     assert installed_router.status_code == 201
 
@@ -328,6 +354,7 @@ async def test_terminal_installation_can_reference_an_installed_router(
             "customer_name": "Customer",
             "address": "Office 1",
             "router_id": router_id,
+            "installed_at": "2026-12-14T12:00:00Z",
         },
     )
     assert linked_terminal.status_code == 201
@@ -340,11 +367,16 @@ async def test_terminal_installation_can_reference_an_installed_router(
             "device_type": "terminal",
             "manufacturer": "Example",
             "model": "T-1",
+            "status": "active",
         },
     )
     wrong_device_type = await client.post(
         f"/devices/{another_terminal.json()['id']}/installations",
-        json={"customer_name": "Customer", "router_id": terminal_id},
+        json={
+            "customer_name": "Customer",
+            "router_id": terminal_id,
+            "installed_at": "2026-12-14T12:00:00Z",
+        },
     )
     assert wrong_device_type.status_code == 409
 
@@ -364,18 +396,28 @@ async def test_device_issue_status_is_restored_on_return(client: AsyncClient) ->
     device_id = created.json()["id"]
     issued = await client.post(
         f"/devices/{device_id}/issue",
-        json={"issued_to": "Receiver", "issued_at": "2026-12-14T11:00:00Z"},
+        json={
+            "issued_to": "Receiver",
+            "issued_at": "2026-12-14T11:00:00Z",
+            "quantity": 1,
+        },
     )
     assert issued.status_code == 201
     assert (await client.get(f"/devices/{device_id}")).json()["status"] == "issued"
     assert (await client.post(f"/devices/{device_id}/retire")).status_code == 409
     installation = await client.post(
         f"/devices/{device_id}/installations",
-        json={"customer_name": "Example customer"},
+        json={
+            "customer_name": "Example customer",
+            "installed_at": "2026-12-14T11:00:00Z",
+        },
     )
     assert installation.status_code == 409
 
-    returned = await client.post(f"/devices/{device_id}/return", json={})
+    returned = await client.post(
+        f"/devices/{device_id}/return",
+        json={"returned_at": "2026-12-14T12:00:00Z"},
+    )
     assert returned.status_code == 200
     device = (await client.get(f"/devices/{device_id}")).json()
     assert device["status"] == "storage"
@@ -510,6 +552,7 @@ async def test_issue_of_registered_device_does_not_double_decrement_supply(
                 "device_type": "terminal",
                 "manufacturer": "Example",
                 "model": "T-1",
+                "status": "active",
             },
         },
     )
@@ -517,12 +560,22 @@ async def test_issue_of_registered_device_does_not_double_decrement_supply(
 
     issued = await client.post(
         f"/devices/{device_id}/issue",
-        json={"issued_to": "Receiver", "supply_item_id": item_id},
+        json={
+            "issued_to": "Receiver",
+            "issued_at": "2026-12-14T11:00:00Z",
+            "quantity": 1,
+            "supply_item_id": item_id,
+        },
     )
     assert issued.status_code == 201
     assert (await client.get("/stock/supplies/balance")).json()["total_quantity"] == 1
 
-    assert (await client.post(f"/devices/{device_id}/return", json={})).status_code == 200
+    assert (
+        await client.post(
+            f"/devices/{device_id}/return",
+            json={"returned_at": "2026-12-14T12:00:00Z"},
+        )
+    ).status_code == 200
     balance = (await client.get("/stock/supplies/balance")).json()
     assert balance["total_quantity"] == 1
 
@@ -536,6 +589,7 @@ async def test_supply_receipt_can_link_an_existing_device(client: AsyncClient) -
             "device_type": "router",
             "manufacturer": "Example",
             "model": "XR-100",
+            "status": "active",
         },
     )
     supply = await client.post(
@@ -572,3 +626,159 @@ async def test_supply_receipt_can_link_an_existing_device(client: AsyncClient) -
         "Device registered",
         f"Received in supply {supply.json()['id']}",
     ]
+
+
+@pytest.mark.asyncio
+async def test_supply_payment_updates_balance_and_ledger(client: AsyncClient) -> None:
+    supply = await client.post(
+        "/supplies/",
+        json={
+            "supplier": "Example supplier",
+            "supplied_at": "2026-12-17T10:00:00Z",
+            "items": [
+                {
+                    "device_type": "terminal",
+                    "manufacturer": "Example",
+                    "model": "T-1",
+                    "quantity": 2,
+                    "unit_price": "10.00",
+                }
+            ],
+        },
+    )
+    assert supply.status_code == 201
+    supply_id = supply.json()["id"]
+
+    deposit = await client.post("/finance/deposits", json={"amount": "100.00"})
+    assert deposit.status_code == 201
+
+    payment = await client.post(f"/supplies/{supply_id}/pay")
+    assert payment.status_code == 200
+    assert payment.json()["total_price"] == "20.00"
+    assert payment.json()["is_paid"] is True
+    assert payment.json()["paid_at"] is not None
+    assert (await client.get("/finance/balance")).json()["amount"] == "80.00"
+
+    transactions = (await client.get("/finance/transactions")).json()
+    payment_transaction = next(
+        transaction
+        for transaction in transactions
+        if transaction["transaction_type"] == "supply_payment"
+    )
+    assert payment_transaction["amount"] == "-20.00"
+    assert payment_transaction["supply_id"] == supply_id
+    assert payment_transaction["created_by"] == 1
+
+
+@pytest.mark.asyncio
+async def test_double_supply_payment_returns_conflict_without_second_debit(
+    client: AsyncClient,
+) -> None:
+    supply = await client.post(
+        "/supplies/",
+        json={
+            "supplier": "Example supplier",
+            "supplied_at": "2026-12-17T10:00:00Z",
+            "items": [
+                {
+                    "device_type": "router",
+                    "manufacturer": "Example",
+                    "model": "R-1",
+                    "quantity": 1,
+                    "unit_price": "10.00",
+                }
+            ],
+        },
+    )
+    assert (await client.post("/finance/deposits", json={"amount": "30.00"})).status_code == 201
+
+    first_payment = await client.post(f"/supplies/{supply.json()['id']}/pay")
+    second_payment = await client.post(f"/supplies/{supply.json()['id']}/pay")
+
+    assert first_payment.status_code == 200
+    assert second_payment.status_code == 409
+    assert (await client.get("/finance/balance")).json()["amount"] == "20.00"
+    assert len((await client.get("/finance/transactions")).json()) == 2
+
+
+@pytest.mark.asyncio
+async def test_supply_payment_with_insufficient_balance_changes_nothing(
+    client: AsyncClient,
+) -> None:
+    supply = await client.post(
+        "/supplies/",
+        json={
+            "supplier": "Example supplier",
+            "supplied_at": "2026-12-17T10:00:00Z",
+            "items": [
+                {
+                    "device_type": "router",
+                    "manufacturer": "Example",
+                    "model": "R-1",
+                    "quantity": 1,
+                    "unit_price": "10.00",
+                }
+            ],
+        },
+    )
+
+    payment = await client.post(f"/supplies/{supply.json()['id']}/pay")
+
+    assert payment.status_code == 409
+    assert (await client.get("/finance/balance")).json()["amount"] == "0.00"
+    assert (await client.get("/finance/transactions")).json() == []
+    assert (await client.get(f"/supplies/{supply.json()['id']}")).json()["is_paid"] is False
+
+
+@pytest.mark.asyncio
+async def test_devices_can_be_sorted_by_manufacturer(client: AsyncClient) -> None:
+    for inventory_number, manufacturer in (
+        ("INV-SORT-Z", "Zulu"),
+        ("INV-SORT-A", "Alpha"),
+        ("INV-SORT-M", "Mike"),
+    ):
+        response = await client.post(
+            "/devices/",
+            json={
+                "inventory_number": inventory_number,
+                "device_type": "router",
+                "manufacturer": manufacturer,
+                "model": "R-1",
+                "status": "active",
+            },
+        )
+        assert response.status_code == 201
+
+    ascending = await client.get(
+        "/devices/", params={"sort_by": "manufacturer", "order": "asc"}
+    )
+    descending = await client.get(
+        "/devices/", params={"sort_by": "manufacturer", "order": "desc"}
+    )
+
+    assert [device["manufacturer"] for device in ascending.json()] == [
+        "Alpha",
+        "Mike",
+        "Zulu",
+    ]
+    assert [device["manufacturer"] for device in descending.json()] == [
+        "Zulu",
+        "Mike",
+        "Alpha",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_invalid_device_status_returns_422(client: AsyncClient) -> None:
+    response = await client.post(
+        "/devices/",
+        json={
+            "inventory_number": "INV-INVALID-STATUS",
+            "device_type": "router",
+            "manufacturer": "Example",
+            "model": "R-1",
+            "status": "unknown",
+        },
+    )
+
+    assert response.status_code == 422

@@ -1,6 +1,7 @@
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 from ipaddress import IPv4Address, IPv6Address
+from typing import Literal
 
 from pydantic import (
     BaseModel,
@@ -11,7 +12,11 @@ from pydantic import (
     model_validator,
 )
 
-from app.modules.inventory.enums import DeviceStatus, DeviceType
+from app.modules.inventory.enums import (
+    BalanceTransactionType,
+    DeviceStatus,
+    DeviceType,
+)
 from app.modules.inventory.lifecycle import (
     validate_initial_status,
     validate_patch_target,
@@ -24,7 +29,7 @@ class DeviceCreate(BaseModel):
     manufacturer: str = Field(min_length=1, max_length=120)
     model: str = Field(min_length=1, max_length=120)
     serial_number: str | None = Field(default=None, max_length=120)
-    status: DeviceStatus = DeviceStatus.ACTIVE
+    status: DeviceStatus
     location: str | None = Field(default=None, max_length=200)
     responsible_person: str | None = Field(default=None, max_length=200)
     ip_address: IPvAnyAddress | None = None
@@ -182,17 +187,24 @@ class SupplyRead(BaseModel):
     document_number: str | None
     supplied_at: datetime
     notes: str | None
+    paid_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    total_price: Decimal
     items: list[SupplyItemRead]
 
     model_config = ConfigDict(from_attributes=True)
+
+    @computed_field
+    @property
+    def is_paid(self) -> bool:
+        return self.paid_at is not None
 
 
 class StockIssueCreate(BaseModel):
     supply_item_id: int | None = None
     device_id: int | None = None
-    quantity: int = Field(default=1, gt=0)
+    quantity: int = Field(gt=0)
     issued_to: str = Field(min_length=1, max_length=200)
     issued_at: datetime
     notes: str | None = None
@@ -238,13 +250,35 @@ class StockIssueRead(BaseModel):
 
 class DeviceIssueCreate(BaseModel):
     issued_to: str = Field(min_length=1, max_length=200)
-    issued_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    issued_at: datetime
+    quantity: Literal[1]
     supply_item_id: int | None = None
     notes: str | None = None
 
 
 class DeviceReturn(BaseModel):
-    returned_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    returned_at: datetime
+
+
+class BalanceDepositCreate(BaseModel):
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+
+
+class BalanceRead(BaseModel):
+    amount: Decimal
+    inventory_value: Decimal
+    unpriced_count: int
+
+
+class BalanceTransactionRead(BaseModel):
+    id: int
+    amount: Decimal
+    transaction_type: BalanceTransactionType
+    supply_id: int | None
+    created_by: int
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class SupplyStockBalanceItem(BaseModel):

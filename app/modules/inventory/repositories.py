@@ -1,18 +1,27 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.modules.inventory.enums import DeviceStatus, DeviceType
+from app.modules.inventory.enums import (
+    BalanceTransactionType,
+    DeviceSortBy,
+    DeviceStatus,
+    DeviceType,
+    SortOrder,
+)
 from app.modules.inventory.lifecycle import (
     validate_available_for_workflow,
     validate_transition,
 )
 from app.modules.inventory.models import (
+    AccountBalance,
+    BalanceTransaction,
     Device,
     DeviceStatusHistory,
     StockIssue,
@@ -37,8 +46,19 @@ class DeviceRepository:
         self,
         device_type: DeviceType | None = None,
         status: DeviceStatus | None = None,
+        sort_by: DeviceSortBy | None = None,
+        order: SortOrder = SortOrder.ASC,
     ) -> list[Device]:
-        statement = select(Device).order_by(Device.id)
+        if sort_by is DeviceSortBy.MANUFACTURER:
+            primary_order = (
+                Device.manufacturer.desc()
+                if order is SortOrder.DESC
+                else Device.manufacturer.asc()
+            )
+            statement = select(Device).order_by(primary_order, Device.id)
+        else:
+            primary_order = Device.id.desc() if order is SortOrder.DESC else Device.id.asc()
+            statement = select(Device).order_by(primary_order)
         if device_type is not None:
             statement = statement.where(Device.device_type == device_type.value)
         if status is not None:
@@ -256,6 +276,13 @@ class DeviceRepository:
         return result
 
     async def delete_supply(self, supply: Supply) -> None:
+        locked_supply = await self.db.scalar(
+            select(Supply).where(Supply.id == supply.id).with_for_update()
+        )
+        if locked_supply is None:
+            return
+        if locked_supply.paid_at is not None:
+            raise InventoryConflict("Cannot delete a paid supply")
         item_ids = select(SupplyItem.id).where(SupplyItem.supply_id == supply.id)
         has_issues = await self.db.scalar(
             select(StockIssue.id).where(StockIssue.supply_item_id.in_(item_ids)).limit(1)
@@ -276,8 +303,13 @@ class DeviceRepository:
     async def create_supply_item(
         self, supply_id: int, values: dict[str, object]
     ) -> SupplyItem | None:
-        if await self.db.get(Supply, supply_id) is None:
+        supply = await self.db.scalar(
+            select(Supply).where(Supply.id == supply_id).with_for_update()
+        )
+        if supply is None:
             return None
+        if supply.paid_at is not None:
+            raise InventoryConflict("Cannot change items on a paid supply")
         item = SupplyItem(supply_id=supply_id, **values)
         self.db.add(item)
         await self.db.commit()
@@ -287,6 +319,15 @@ class DeviceRepository:
     async def update_supply_item(
         self, item: SupplyItem, changes: dict[str, object]
     ) -> SupplyItem:
+        supply = await self.db.scalar(
+            select(Supply)
+            .where(Supply.id == item.supply_id)
+            .with_for_update()
+        )
+        if supply is None:
+            raise RuntimeError("Supply item has no associated supply")
+        if supply.paid_at is not None:
+            raise InventoryConflict("Cannot change items on a paid supply")
         await self.db.scalar(
             select(SupplyItem).where(SupplyItem.id == item.id).with_for_update()
         )
@@ -314,6 +355,15 @@ class DeviceRepository:
         return item
 
     async def delete_supply_item(self, item: SupplyItem) -> None:
+        supply = await self.db.scalar(
+            select(Supply)
+            .where(Supply.id == item.supply_id)
+            .with_for_update()
+        )
+        if supply is None:
+            raise RuntimeError("Supply item has no associated supply")
+        if supply.paid_at is not None:
+            raise InventoryConflict("Cannot change items on a paid supply")
         has_issues = await self.db.scalar(
             select(StockIssue.id)
             .where(StockIssue.supply_item_id == item.id)
@@ -613,6 +663,87 @@ class DeviceRepository:
             }
             for row in result.all()
         ]
+
+    async def get_account_balance(self) -> AccountBalance:
+        balance = await self.db.get(AccountBalance, 1)
+        if balance is None:
+            raise RuntimeError("Account balance is not initialized")
+        return balance
+
+    async def list_balance_transactions(self) -> list[BalanceTransaction]:
+        result = await self.db.scalars(
+            select(BalanceTransaction).order_by(
+                BalanceTransaction.created_at.desc(),
+                BalanceTransaction.id.desc(),
+            )
+        )
+        return list(result.all())
+
+    async def deposit_balance(
+        self,
+        amount: Decimal,
+        created_by: int,
+    ) -> BalanceTransaction:
+        balance = await self.db.scalar(
+            select(AccountBalance)
+            .where(AccountBalance.id == 1)
+            .with_for_update()
+        )
+        if balance is None:
+            raise RuntimeError("Account balance is not initialized")
+        balance.amount += amount
+        transaction = BalanceTransaction(
+            amount=amount,
+            transaction_type=BalanceTransactionType.DEPOSIT,
+            created_by=created_by,
+        )
+        self.db.add(transaction)
+        await self.db.commit()
+        await self.db.refresh(transaction)
+        return transaction
+
+    async def pay_supply(
+        self,
+        supply_id: int,
+        created_by: int,
+    ) -> Supply | None:
+        balance = await self.db.scalar(
+            select(AccountBalance)
+            .where(AccountBalance.id == 1)
+            .with_for_update()
+        )
+        if balance is None:
+            raise RuntimeError("Account balance is not initialized")
+        supply = await self.db.scalar(
+            select(Supply)
+            .where(Supply.id == supply_id)
+            .options(selectinload(Supply.items))
+            .with_for_update(of=Supply)
+        )
+        if supply is None:
+            return None
+        if supply.paid_at is not None:
+            raise InventoryConflict("Supply has already been paid")
+
+        total_price = supply.total_price
+        if balance.amount < total_price:
+            raise InventoryConflict("Insufficient balance")
+
+        balance.amount -= total_price
+        supply.paid_at = datetime.now(timezone.utc)
+        self.db.add(
+            BalanceTransaction(
+                amount=-total_price,
+                transaction_type=BalanceTransactionType.SUPPLY_PAYMENT,
+                supply_id=supply.id,
+                created_by=created_by,
+            )
+        )
+        await self.db.commit()
+        paid_supply = await self.get_supply(supply.id)
+        if paid_supply is None:
+            raise RuntimeError("Paid supply could not be loaded")
+        return paid_supply
 
     async def _available_quantity(
         self, item_id: int, exclude_issue_id: int | None = None
